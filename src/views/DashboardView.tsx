@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import {
   ArrowLeftRight,
+  BookOpen,
   Box,
   CheckCircle2,
   Download,
@@ -27,6 +28,7 @@ import {
   MaterialTablePanel,
   SORT_OPTIONS,
 } from '../components/MaterialPanels';
+import { MinecraftBookExportPanel } from '../components/MinecraftBookExport';
 import { MultiRuleReplacerPanel } from '../components/MultiRuleReplacerPanel';
 import { QuickBulkReplacerPanel } from '../components/QuickBulkReplacerPanel';
 import { SchematicViewer3D } from '../components/SchematicViewer3D';
@@ -78,6 +80,7 @@ export function DashboardView() {
     export: false,
   });
   const [confirmReset, setConfirmReset] = useState(false);
+  const [bookExportOpen, setBookExportOpen] = useState(false);
 
   const toggleSection = (id: string) => {
     setOpenSections((prev) => ({ ...prev, [id]: !prev[id] }));
@@ -638,6 +641,25 @@ export function DashboardView() {
               <FileJson className="h-3.5 w-3.5 text-amber-400" /> JSON
             </button>
           </div>
+
+          {/* Collapsible Minecraft Book Export inside Export & Download workspace */}
+          <AccordionSection
+            id="minecraft-book-export"
+            title="Minecraft Book Export"
+            icon={BookOpen}
+            iconColor="text-amber-400"
+            accentBorder="border-amber-500/40"
+            isOpen={bookExportOpen}
+            onToggle={() => setBookExportOpen((v) => !v)}
+            summary={`Page-by-page Book & Quill copy tool · Follows active sort (${activeSortLabel}) · Safe 300-char default limit`}
+            badge={
+              <span className="rounded bg-amber-500/15 px-1.5 py-0.5 font-mono text-[10px] text-amber-300">
+                BOOK &amp; QUILL
+              </span>
+            }
+          >
+            <MinecraftBookExportPanel />
+          </AccordionSection>
 
           {history.length > 0 && (
             <div className="rounded-xl border border-slate-800 bg-slate-950/60 p-3">

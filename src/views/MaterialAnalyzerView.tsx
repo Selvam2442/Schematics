@@ -1,7 +1,12 @@
+import { useState } from 'react';
+import { BookOpen } from 'lucide-react';
+import { AccordionSection } from '../components/AccordionSection';
 import {
   MaterialFilterControlsPanel,
   MaterialTablePanel,
+  SORT_OPTIONS,
 } from '../components/MaterialPanels';
+import { MinecraftBookExportPanel } from '../components/MinecraftBookExport';
 import { UploadZone } from '../components/UploadZone';
 import { useSchematicStore } from '../store/schematicStore';
 
@@ -9,6 +14,8 @@ export function MaterialAnalyzerView() {
   const schematic = useSchematicStore((s) => s.schematic);
   const stats = useSchematicStore((s) => s.stats);
   const settings = useSchematicStore((s) => s.settings);
+  const materialFilters = useSchematicStore((s) => s.materialFilters);
+  const [bookOpen, setBookOpen] = useState(false);
 
   if (!schematic || !stats) {
     return (
@@ -21,6 +28,10 @@ export function MaterialAnalyzerView() {
       </div>
     );
   }
+
+  const activeSortLabel =
+    SORT_OPTIONS.find((o) => o.value === materialFilters.sortMode)?.label ??
+    'Quantity: Largest First';
 
   return (
     <div className="space-y-5">
@@ -43,6 +54,24 @@ export function MaterialAnalyzerView() {
       <div className="rounded-2xl border border-slate-800/80 bg-[#0d121b] p-4">
         <MaterialTablePanel showExportBar />
       </div>
+
+      <AccordionSection
+        id="analyzer-book-export"
+        title="Minecraft Book Export"
+        icon={BookOpen}
+        iconColor="text-amber-400"
+        accentBorder="border-amber-500/40"
+        isOpen={bookOpen}
+        onToggle={() => setBookOpen((v) => !v)}
+        summary={`Copy-ready Book & Quill pages · Follows current sort (${activeSortLabel}) · Individual page copy`}
+        badge={
+          <span className="rounded bg-amber-500/15 px-1.5 py-0.5 font-mono text-[10px] text-amber-300">
+            BOOK &amp; QUILL
+          </span>
+        }
+      >
+        <MinecraftBookExportPanel />
+      </AccordionSection>
     </div>
   );
 }
