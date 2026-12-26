@@ -22,6 +22,10 @@ import {
 } from '../blockStates';
 import { getBlockMeta } from '../blockCatalog';
 import { nbt, serializeNbt, TagType } from '../nbt';
+import {
+  analyzeReplacementRules,
+  executeSnapshotReplacements,
+} from '../replacementEngine';
 import { useSchematicStore } from '../../store/schematicStore';
 
 describe('NBT & Schematic Format Parsing', () => {
@@ -423,5 +427,270 @@ describe('Store Undo / Redo & Multi-Block Removal', () => {
     useSchematicStore.getState().resetToOriginal();
     expect(useSchematicStore.getState().stats!.nonAirBlocks).toBe(origStats.nonAirBlocks);
     expect(useSchematicStore.getState().history.length).toBe(0);
+  });
+});
+
+describe('Snapshot Bulk Replacement Engine & Large Schematics', () => {
+  it('replaces all obsidian with black_wool and merges quantities accurately', () => {
+    const palette = [
+      createPaletteEntry('minecraft:air'),
+      createPaletteEntry('minecraft:obsidian'),
+      createPaletteEntry('minecraft:black_wool'),
+      createPaletteEntry('minecraft:stone'),
+      createPaletteEntry('minecraft:glass'),
+    ];
+    const blocks = new Uint32Array(1500 + 200 + 800 + 100);
+    blocks.fill(1, 0, 1500); // 1500 obsidian
+    blocks.fill(2, 1500, 1700); // 200 black_wool
+    blocks.fill(3, 1700, 2500); // 800 stone
+    blocks.fill(4, 2500, 2600); // 100 glass
+
+    const beforeStats = computeMaterials(blocks, palette, 64);
+    const preview = analyzeReplacementRules(
+      [
+        {
+          id: 'r1',
+          sourceBlockId: 'minecraft:obsidian',
+          targetBlockId: 'minecraft:black_wool',
+          preserveStates: true,
+        },
+      ],
+      beforeStats,
+      palette,
+      'schem'
+    );
+    expect(preview.totalAffectedBlocks).toBe(1500);
+    expect(preview.hasBlockingConflict).toBe(false);
+    expect(preview.summaryLines.find((l) => l.blockId === 'minecraft:obsidian')?.after).toBe(0);
+    expect(preview.summaryLines.find((l) => l.blockId === 'minecraft:black_wool')?.after).toBe(
+      1700
+    );
+
+    const res = executeSnapshotReplacements(
+      blocks,
+      palette,
+      [
+        {
+          sourceBlockId: 'minecraft:obsidian',
+          targetBlockId: 'minecraft:black_wool',
+          preserveStates: true,
+        },
+      ],
+      'schem'
+    );
+    expect(res.affectedCount).toBe(1500);
+    const afterStats = computeMaterials(res.nextBlocks, res.nextPalette, 64);
+    expect(afterStats.materials.find((m) => m.blockId === 'minecraft:obsidian')).toBeUndefined();
+    expect(
+      afterStats.materials.find((m) => m.blockId === 'minecraft:black_wool')?.quantity
+    ).toBe(1700);
+    expect(afterStats.materials.find((m) => m.blockId === 'minecraft:stone')?.quantity).toBe(800);
+    expect(afterStats.materials.find((m) => m.blockId === 'minecraft:glass')?.quantity).toBe(100);
+  });
+
+  it('prevents cascading replacements across multiple rules (atomic snapshot)', () => {
+    const palette = [
+      createPaletteEntry('minecraft:stone'),
+      createPaletteEntry('minecraft:cobblestone'),
+      createPaletteEntry('minecraft:dirt'),
+      createPaletteEntry('minecraft:glass'),
+    ];
+    const blocks = new Uint32Array(100 + 200 + 50 + 30);
+    blocks.fill(0, 0, 100); // 100 stone -> should become cobblestone (NOT dirt!)
+    blocks.fill(1, 100, 300); // 200 cobblestone -> should become dirt
+    blocks.fill(2, 300, 350); // 50 dirt -> untouched
+    blocks.fill(3, 350, 380); // 30 glass -> untouched
+
+    const stats = computeMaterials(blocks, palette);
+    const preview = analyzeReplacementRules(
+      [
+        {
+          id: 'r1',
+          sourceBlockId: 'minecraft:stone',
+          targetBlockId: 'minecraft:cobblestone',
+          preserveStates: true,
+        },
+        {
+          id: 'r2',
+          sourceBlockId: 'minecraft:cobblestone',
+          targetBlockId: 'minecraft:dirt',
+          preserveStates: true,
+        },
+      ],
+      stats,
+      palette,
+      'schem'
+    );
+    expect(preview.hasBlockingConflict).toBe(false);
+    expect(preview.cascadePairs.length).toBe(1);
+    expect(preview.totalAffectedBlocks).toBe(300);
+
+    const res = executeSnapshotReplacements(
+      blocks,
+      palette,
+      [
+        {
+          sourceBlockId: 'minecraft:stone',
+          targetBlockId: 'minecraft:cobblestone',
+          preserveStates: true,
+        },
+        {
+          sourceBlockId: 'minecraft:cobblestone',
+          targetBlockId: 'minecraft:dirt',
+          preserveStates: true,
+        },
+      ],
+      'schem'
+    );
+    const after = computeMaterials(res.nextBlocks, res.nextPalette);
+    expect(after.materials.find((m) => m.blockId === 'minecraft:stone')).toBeUndefined();
+    expect(after.materials.find((m) => m.blockId === 'minecraft:cobblestone')?.quantity).toBe(
+      100
+    );
+    expect(after.materials.find((m) => m.blockId === 'minecraft:dirt')?.quantity).toBe(250);
+    expect(after.materials.find((m) => m.blockId === 'minecraft:glass')?.quantity).toBe(30);
+  });
+
+  it('detects and blocks conflicting duplicate source rules', () => {
+    const palette = [createPaletteEntry('minecraft:obsidian')];
+    const blocks = new Uint32Array(25);
+    const stats = computeMaterials(blocks, palette);
+
+    const preview = analyzeReplacementRules(
+      [
+        {
+          id: 'r1',
+          sourceBlockId: 'minecraft:obsidian',
+          targetBlockId: 'minecraft:black_wool',
+          preserveStates: true,
+        },
+        {
+          id: 'r2',
+          sourceBlockId: 'minecraft:obsidian',
+          targetBlockId: 'minecraft:stone',
+          preserveStates: true,
+        },
+      ],
+      stats,
+      palette,
+      'schem'
+    );
+    expect(preview.hasBlockingConflict).toBe(true);
+    expect(preview.conflictSources).toEqual(['minecraft:obsidian']);
+
+    expect(() =>
+      executeSnapshotReplacements(
+        blocks,
+        palette,
+        [
+          {
+            sourceBlockId: 'minecraft:obsidian',
+            targetBlockId: 'minecraft:black_wool',
+            preserveStates: true,
+          },
+          {
+            sourceBlockId: 'minecraft:obsidian',
+            targetBlockId: 'minecraft:stone',
+            preserveStates: true,
+          },
+        ],
+        'schem'
+      )
+    ).toThrow(/conflicting duplicate/i);
+  });
+
+  it('handles a large 64x32x64 (131,072 voxel) schematic bulk replace and round-trip export', () => {
+    const W = 64;
+    const H = 32;
+    const L = 64;
+    const total = W * H * L;
+    const data = new Int8Array(total);
+    let obsCount = 0;
+    let stoneCount = 0;
+    let snowCount = 0;
+
+    for (let i = 0; i < total; i++) {
+      if (i % 17 === 0) {
+        data[i] = 1; // obsidian
+        obsCount++;
+      } else if (i % 13 === 0) {
+        data[i] = 2; // snow_block
+        snowCount++;
+      } else if (i % 5 === 0) {
+        data[i] = 3; // stone
+        stoneCount++;
+      } else {
+        data[i] = 0; // air
+      }
+    }
+
+    const root = nbt.compound([
+      ['Version', nbt.int(2)],
+      ['DataVersion', nbt.int(3700)],
+      ['Width', nbt.short(W)],
+      ['Height', nbt.short(H)],
+      ['Length', nbt.short(L)],
+      ['PaletteMax', nbt.int(4)],
+      [
+        'Palette',
+        nbt.compound([
+          ['minecraft:air', nbt.int(0)],
+          ['minecraft:obsidian', nbt.int(1)],
+          ['minecraft:snow_block', nbt.int(2)],
+          ['minecraft:stone', nbt.int(3)],
+        ]),
+      ],
+      ['BlockData', nbt.byteArray(data)],
+    ]);
+    const origBytes = serializeNbt({ name: 'Schematic', value: root, compression: 'gzip' }, 'gzip');
+    const parsed = parseSchematicFile(origBytes, 'large_mega_build.schem');
+
+    expect(parsed.blocks.length).toBe(total);
+
+    const res = executeSnapshotReplacements(
+      parsed.blocks,
+      parsed.palette,
+      [
+        {
+          sourceBlockId: 'minecraft:obsidian',
+          targetBlockId: 'minecraft:black_wool',
+          preserveStates: true,
+        },
+        {
+          sourceBlockId: 'minecraft:snow_block',
+          targetBlockId: 'minecraft:white_wool',
+          preserveStates: true,
+        },
+      ],
+      'schem'
+    );
+    expect(res.affectedCount).toBe(obsCount + snowCount);
+
+    const exported = exportModifiedSchematic(
+      origBytes,
+      'large_mega_build.schem',
+      res.nextBlocks,
+      res.nextPalette,
+      parsed.blocks
+    );
+    expect(exported.validated).toBe(true);
+
+    const reParsed = parseSchematicFile(exported.bytes, exported.fileName);
+    expect(reParsed.metadata.width).toBe(W);
+    expect(reParsed.metadata.height).toBe(H);
+    expect(reParsed.metadata.length).toBe(L);
+
+    const after = computeMaterials(reParsed.blocks, reParsed.palette, 64);
+    expect(after.materials.find((m) => m.blockId === 'minecraft:obsidian')).toBeUndefined();
+    expect(after.materials.find((m) => m.blockId === 'minecraft:snow_block')).toBeUndefined();
+    expect(after.materials.find((m) => m.blockId === 'minecraft:black_wool')?.quantity).toBe(
+      obsCount
+    );
+    expect(after.materials.find((m) => m.blockId === 'minecraft:white_wool')?.quantity).toBe(
+      snowCount
+    );
+    expect(after.materials.find((m) => m.blockId === 'minecraft:stone')?.quantity).toBe(
+      stoneCount
+    );
   });
 });

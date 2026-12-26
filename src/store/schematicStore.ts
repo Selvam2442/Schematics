@@ -1,17 +1,16 @@
 import { create } from 'zustand';
 import {
-  createPaletteEntry,
   formatBlockDisplayName,
   isAirBlock,
   normalizeBlockId,
-  transferBlockStateProperties,
 } from '../core/blockStates';
-import { hasLegacyMapping } from '../core/legacyBlockMap';
+import { executeSnapshotReplacements } from '../core/replacementEngine';
 import { computeMaterials, type MaterialStats } from '../core/materialAnalyzer';
 import { workerClient } from '../core/workerClient';
 import type {
   EditAction,
   ExportHistoryEntry,
+  MaterialCategory,
   NavSection,
   PaletteEntry,
   ParsedSchematic,
@@ -129,6 +128,31 @@ interface SchematicStoreState {
   layerRange: [number, number];
   setLayerRange: (range: [number, number]) => void;
 
+  // Shared Quick Replace prefill & Material Filter state (syncs Accordion sections & views)
+  quickReplaceSource: string;
+  setQuickReplaceSource: (blockId: string) => void;
+  materialFilters: {
+    search: string;
+    sortMode: SortMode;
+    showAir: boolean;
+    hideZero: boolean;
+    groupByCategory: boolean;
+    compactView: boolean;
+    selectedCategories: MaterialCategory[];
+  };
+  updateMaterialFilters: (
+    partial: Partial<{
+      search: string;
+      sortMode: SortMode;
+      showAir: boolean;
+      hideZero: boolean;
+      groupByCategory: boolean;
+      compactView: boolean;
+      selectedCategories: MaterialCategory[];
+    }>
+  ) => void;
+  resetMaterialFilters: () => void;
+
   // Persisted export history & settings
   exportHistory: ExportHistoryEntry[];
   addExportHistory: (entry: Omit<ExportHistoryEntry, 'id' | 'timestamp'>) => void;
@@ -227,6 +251,32 @@ export const useSchematicStore = create<SchematicStoreState>((set, get) => ({
   setHiddenLayers: (layers) => set({ hiddenLayers: layers }),
   layerRange: [0, 0],
   setLayerRange: (range) => set({ layerRange: range }),
+
+  quickReplaceSource: '',
+  setQuickReplaceSource: (blockId) => set({ quickReplaceSource: blockId }),
+  materialFilters: {
+    search: '',
+    sortMode: loadSettings().defaultSortMode,
+    showAir: loadSettings().showAirByDefault,
+    hideZero: true,
+    groupByCategory: false,
+    compactView: false,
+    selectedCategories: [],
+  },
+  updateMaterialFilters: (partial) =>
+    set((st) => ({ materialFilters: { ...st.materialFilters, ...partial } })),
+  resetMaterialFilters: () =>
+    set((st) => ({
+      materialFilters: {
+        search: '',
+        sortMode: st.settings.defaultSortMode,
+        showAir: st.settings.showAirByDefault,
+        hideZero: true,
+        groupByCategory: false,
+        compactView: false,
+        selectedCategories: [],
+      },
+    })),
 
   exportHistory: loadExportHistory(),
   addExportHistory: (entry) => {
@@ -464,123 +514,65 @@ export const useSchematicStore = create<SchematicStoreState>((set, get) => ({
       return { totalReplaced: 0, warnings: [] };
     }
 
-    const nextBlocks = new Uint32Array(currentBlocks);
-    const nextPalette = currentPalette.map((p) => ({
-      ...p,
-      properties: { ...p.properties },
-    }));
-    const stateToPid = new Map<string, number>();
-    nextPalette.forEach((p, idx) => {
-      if (!stateToPid.has(p.stateString)) stateToPid.set(p.stateString, idx);
-    });
-
-    const getOrAddPaletteEntry = (
-      blockId: string,
-      properties: Record<string, string>
-    ): number => {
-      const entry = createPaletteEntry(blockId, properties);
-      const existing = stateToPid.get(entry.stateString);
-      if (existing !== undefined) return existing;
-      const pid = nextPalette.length;
-      nextPalette.push(entry);
-      stateToPid.set(entry.stateString, pid);
-      return pid;
-    };
-
-    const warnings: string[] = [];
-    const changesArr: number[] = [];
-    const sourceIds: string[] = [];
-    let lastTarget = '';
-
-    for (const rule of rules) {
-      const src = normalizeBlockId(rule.sourceBlockId);
-      const dst = normalizeBlockId(rule.targetBlockId);
-      if (src === dst) continue;
-
-      if (schematic.metadata.format === 'schematic' && !hasLegacyMapping(dst)) {
-        const w = `Warning: "${dst}" has no legacy numeric ID in .schematic format. Export to .schematic will warn unless a legacy-compatible block is chosen.`;
-        warnings.push(w);
-      }
-
-      // Build mapping for every palette entry matching src
-      const pidMap = new Map<number, number>();
-      const droppedSet = new Set<string>();
-
-      for (let pid = 0; pid < nextPalette.length; pid++) {
-        const entry = nextPalette[pid];
-        if (entry.blockId !== src) continue;
-        const { properties, droppedKeys } = transferBlockStateProperties(
-          entry.properties,
-          dst,
-          rule.preserveStates
-        );
-        droppedKeys.forEach((k) => droppedSet.add(k));
-        const newPid = getOrAddPaletteEntry(dst, properties);
-        pidMap.set(pid, newPid);
-      }
-
-      if (droppedSet.size > 0) {
-        warnings.push(
-          `${formatBlockDisplayName(src)} → ${formatBlockDisplayName(dst)}: property [${Array.from(
-            droppedSet
-          ).join(', ')}] cannot be transferred; used valid default state.`
-        );
-      }
-
-      if (pidMap.size === 0) continue;
-
-      let ruleCount = 0;
-      for (let i = 0; i < nextBlocks.length; i++) {
-        const oldPid = nextBlocks[i];
-        const newPid = pidMap.get(oldPid);
-        if (newPid !== undefined && newPid !== oldPid) {
-          changesArr.push(i, oldPid, newPid);
-          nextBlocks[i] = newPid;
-          ruleCount++;
-        }
-      }
-
-      if (ruleCount > 0) {
-        sourceIds.push(src);
-        lastTarget = dst;
-      }
+    let result;
+    try {
+      result = executeSnapshotReplacements(
+        currentBlocks,
+        currentPalette,
+        rules,
+        schematic.metadata.format
+      );
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      get().pushToast({
+        kind: 'error',
+        title: 'Conflicting replacement rules',
+        description: msg,
+      });
+      return { totalReplaced: 0, warnings: [msg] };
     }
 
-    const totalReplaced = changesArr.length / 3;
+    const totalReplaced = result.affectedCount;
     if (totalReplaced === 0) {
       get().pushToast({
         kind: 'info',
         title: 'No matching blocks replaced',
         description: 'None of the selected source blocks matched active blocks.',
       });
-      return { totalReplaced: 0, warnings };
+      return { totalReplaced: 0, warnings: result.warnings };
     }
 
     const label =
-      rules.length === 1 && sourceIds.length === 1
-        ? `Replaced ${formatBlockDisplayName(sourceIds[0])} → ${formatBlockDisplayName(lastTarget)}`
-        : `Applied ${rules.length} replacements`;
+      result.appliedSourceIds.length === 1 && result.appliedTargetIds.length === 1
+        ? `Replaced ${formatBlockDisplayName(
+            result.appliedSourceIds[0]
+          )} → ${formatBlockDisplayName(result.appliedTargetIds[0])}`
+        : `Replaced ${result.appliedSourceIds.length} block types`;
 
     const action: EditAction = {
       id: crypto.randomUUID(),
       type: 'replace',
       timestamp: Date.now(),
       label,
-      detail: `${totalReplaced.toLocaleString()} blocks updated`,
+      detail: `${totalReplaced.toLocaleString()} blocks updated (atomic snapshot)`,
       affectedCount: totalReplaced,
-      changes: new Uint32Array(changesArr),
-      warnings,
-      sourceBlockIds: Array.from(new Set(sourceIds)),
-      targetBlockId: lastTarget,
+      changes: result.changes,
+      warnings: result.warnings,
+      sourceBlockIds: result.appliedSourceIds,
+      targetBlockId: result.appliedTargetIds[0],
     };
 
     const nextHistory = [...history, action];
     const totals = recalcEditTotals(nextHistory);
-    const stats = computeMaterials(nextBlocks, nextPalette, settings.stackSize);
+    const stats = computeMaterials(
+      result.nextBlocks,
+      result.nextPalette,
+      settings.stackSize
+    );
 
     set({
-      currentBlocks: nextBlocks,
-      currentPalette: nextPalette,
+      currentBlocks: result.nextBlocks,
+      currentPalette: result.nextPalette,
       revision: get().revision + 1,
       stats,
       history: nextHistory,
@@ -589,17 +581,20 @@ export const useSchematicStore = create<SchematicStoreState>((set, get) => ({
       replacedCountTotal: totals.replaced,
       previewMode: 'after',
       selectedVoxel: null,
+      quickReplaceSource: '',
     });
 
     get().pushToast({
-      kind: warnings.length > 0 ? 'warning' : 'success',
+      kind: result.warnings.length > 0 ? 'warning' : 'success',
       title: label,
       description: `${totalReplaced.toLocaleString()} blocks replaced${
-        warnings.length > 0 ? ` (${warnings.length} note${warnings.length > 1 ? 's' : ''})` : ''
+        result.warnings.length > 0
+          ? ` (${result.warnings.length} note${result.warnings.length > 1 ? 's' : ''})`
+          : ''
       }.`,
     });
 
-    return { totalReplaced, warnings };
+    return { totalReplaced, warnings: result.warnings };
   },
 
   undo: () => {

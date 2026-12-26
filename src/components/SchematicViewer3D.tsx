@@ -99,6 +99,7 @@ export function SchematicViewer3D({
   const setLayerRange = useSchematicStore((s) => s.setLayerRange);
   const removeBlockTypes = useSchematicStore((s) => s.removeBlockTypes);
   const setActiveSection = useSchematicStore((s) => s.setActiveSection);
+  const setQuickReplaceSource = useSchematicStore((s) => s.setQuickReplaceSource);
   const settings = useSchematicStore((s) => s.settings);
 
   const [showGrid, setShowGrid] = useState(settings.showGridByDefault);
@@ -1052,7 +1053,10 @@ export function SchematicViewer3D({
                 Highlight
               </button>
               <button
-                onClick={() => setActiveSection('replacer')}
+                onClick={() => {
+                  setQuickReplaceSource(selectedVoxel.entry.blockId);
+                  setActiveSection('replacer');
+                }}
                 className="flex items-center justify-center gap-1 rounded-lg border border-slate-700 bg-slate-800/60 px-2 py-1.5 text-[11px] font-medium text-slate-200 transition hover:border-cyan-500/40 hover:text-cyan-200"
               >
                 <ArrowLeftRight className="h-3 w-3" />

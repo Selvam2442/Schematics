@@ -1,33 +1,111 @@
+import { useState } from 'react';
 import {
   ArrowLeftRight,
   Box,
-  Boxes,
+  CheckCircle2,
   Download,
-  Eraser,
   FileCode2,
+  FileJson,
+  FileSpreadsheet,
+  FileText,
+  Filter,
   History,
+  Info,
   Layers,
   ListChecks,
+  Redo2,
   RotateCcw,
   Sparkles,
   Trash2,
+  Undo2,
 } from 'lucide-react';
+import { AccordionSection } from '../components/AccordionSection';
+import { BlockRemoverPanel } from '../components/BlockRemoverPanel';
+import { ConfirmModal } from '../components/ConfirmModal';
+import {
+  MaterialFilterControlsPanel,
+  MaterialTablePanel,
+  SORT_OPTIONS,
+} from '../components/MaterialPanels';
+import { MultiRuleReplacerPanel } from '../components/MultiRuleReplacerPanel';
+import { QuickBulkReplacerPanel } from '../components/QuickBulkReplacerPanel';
 import { SchematicViewer3D } from '../components/SchematicViewer3D';
 import { formatFileSize, UploadZone } from '../components/UploadZone';
+import {
+  formatCsvReport,
+  formatJsonReport,
+  formatTxtReport,
+} from '../core/materialAnalyzer';
 import { useSchematicStore } from '../store/schematicStore';
+
+const ALL_SECTION_IDS = [
+  'info',
+  'preview',
+  'remover',
+  'replacer',
+  'multi-rules',
+  'materials',
+  'filters',
+  'export',
+] as const;
 
 export function DashboardView() {
   const schematic = useSchematicStore((s) => s.schematic);
   const stats = useSchematicStore((s) => s.stats);
   const history = useSchematicStore((s) => s.history);
+  const redoStack = useSchematicStore((s) => s.redoStack);
   const removedCountTotal = useSchematicStore((s) => s.removedCountTotal);
   const replacedCountTotal = useSchematicStore((s) => s.replacedCountTotal);
-  const setActiveSection = useSchematicStore((s) => s.setActiveSection);
-  const toggleHighlightBlock = useSchematicStore((s) => s.toggleHighlightBlock);
+  const undo = useSchematicStore((s) => s.undo);
+  const redo = useSchematicStore((s) => s.redo);
+  const resetToOriginal = useSchematicStore((s) => s.resetToOriginal);
   const exportModified = useSchematicStore((s) => s.exportModified);
   const downloadOriginal = useSchematicStore((s) => s.downloadOriginal);
+  const downloadTextFile = useSchematicStore((s) => s.downloadTextFile);
+  const exportHistory = useSchematicStore((s) => s.exportHistory);
   const settings = useSchematicStore((s) => s.settings);
+  const materialFilters = useSchematicStore((s) => s.materialFilters);
 
+  // Clean default: Preview + Block Replacer + Export open so users immediately see the main workflow without scrolling forever
+  const [openSections, setOpenSections] = useState<Record<string, boolean>>({
+    info: false,
+    preview: true,
+    remover: false,
+    replacer: true,
+    'multi-rules': false,
+    materials: false,
+    filters: false,
+    export: false,
+  });
+  const [confirmReset, setConfirmReset] = useState(false);
+
+  const toggleSection = (id: string) => {
+    setOpenSections((prev) => ({ ...prev, [id]: !prev[id] }));
+  };
+
+  const openOnlyOrFocus = (id: string) => {
+    setOpenSections((prev) => ({ ...prev, [id]: true }));
+    setTimeout(() => {
+      document.getElementById(`section-${id}`)?.scrollIntoView({
+        behavior: 'smooth',
+        block: 'start',
+      });
+    }, 60);
+  };
+
+  const expandAll = () => {
+    const next: Record<string, boolean> = {};
+    ALL_SECTION_IDS.forEach((id) => (next[id] = true));
+    setOpenSections(next);
+  };
+
+  const collapseAll = () => {
+    const next: Record<string, boolean> = {};
+    ALL_SECTION_IDS.forEach((id) => (next[id] = false));
+    setOpenSections(next);
+  };
+
+  // Empty State (Upload first)
   if (!schematic || !stats) {
     return (
       <div className="mx-auto max-w-5xl space-y-8">
@@ -46,42 +124,42 @@ export function DashboardView() {
               </span>
             </h1>
             <p className="mt-3 text-sm leading-relaxed text-slate-300 sm:text-base">
-              Inspect <span className="font-mono text-emerald-300">.schem</span>,{' '}
-              <span className="font-mono text-cyan-300">.nbt</span>, and{' '}
-              <span className="font-mono text-amber-300">.schematic</span> builds in interactive
-              3D, remove or replace any block type with full undo/redo, analyze exact survival
-              material stacks, and export validated lossless schematics.
+              Upload <span className="font-mono text-emerald-300">.schem</span>,{' '}
+              <span className="font-mono text-cyan-300">.nbt</span>, or{' '}
+              <span className="font-mono text-amber-300">.schematic</span> files to preview in 3D,
+              bulk-replace any block type in one click, run atomic multi-rule edits, inspect exact
+              stacks, and export verified lossless schematics.
             </p>
           </div>
         </div>
 
         <UploadZone />
 
-        <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
           {[
             {
               icon: Box,
               color: 'text-emerald-400',
-              title: 'Interactive 3D Viewer',
-              desc: 'Instanced rendering, occlusion culling, layer slices & raycast block inspector.',
+              title: 'Interactive 3D Preview',
+              desc: 'Instanced voxel engine, occlusion culling, layer slices & click inspector.',
+            },
+            {
+              icon: ArrowLeftRight,
+              color: 'text-cyan-400',
+              title: 'One-Click Bulk Replace',
+              desc: 'Swap all Obsidian → Black Wool or run multi-rule atomic snapshot edits.',
             },
             {
               icon: Trash2,
               color: 'text-rose-400',
               title: 'Universal Block Remover',
-              desc: 'Detect every block ID in the file and remove single or multiple types to air.',
-            },
-            {
-              icon: ArrowLeftRight,
-              color: 'text-cyan-400',
-              title: 'Block Replacer',
-              desc: 'Swap any block with state transfer rules, warnings, and instant before/after view.',
+              desc: 'Remove single or multiple detected block types cleanly to air.',
             },
             {
               icon: ListChecks,
               color: 'text-amber-400',
-              title: 'Exact Material Lists',
-              desc: 'Automatic categories, 8 sort modes, accurate stack math & TXT/CSV/JSON export.',
+              title: 'Collapsible Workspace',
+              desc: 'Clean accordion interface keeping all tools one click away.',
             },
           ].map((f) => (
             <div
@@ -99,242 +177,478 @@ export function DashboardView() {
   }
 
   const { metadata } = schematic;
-  const topMaterials = stats.materials.filter((m) => !m.isAir).slice(0, 8);
+  const baseName = schematic.fileName.replace(/\.(schem|nbt|schematic)$/i, '');
+  const activeSortLabel =
+    SORT_OPTIONS.find((o) => o.value === materialFilters.sortMode)?.label ?? 'Largest First';
+  const openCount = ALL_SECTION_IDS.filter((id) => openSections[id]).length;
+  const lastExport = exportHistory.find((e) => e.originalFileName === schematic.fileName);
 
-  const statCards = [
-    {
-      label: 'Total Blocks (Volume)',
-      value: stats.totalBlocks.toLocaleString(),
-      sub: `${metadata.width} × ${metadata.height} × ${metadata.length}`,
-      icon: Box,
-      accent: 'text-cyan-400',
-    },
-    {
-      label: 'Non-Air Blocks',
-      value: stats.nonAirBlocks.toLocaleString(),
-      sub: `${stats.airBlocks.toLocaleString()} air blocks`,
-      icon: Boxes,
-      accent: 'text-emerald-400',
-    },
-    {
-      label: 'Unique Block Types',
-      value: stats.uniqueNonAirTypes.toLocaleString(),
-      sub: `${stats.uniqueBlockTypes} incl. air`,
-      icon: Layers,
-      accent: 'text-sky-400',
-    },
-    {
-      label: 'Total Required Stacks',
-      value: stats.totalStacks.toLocaleString(),
-      sub: `+${stats.totalRemaining.toLocaleString()} rem (÷${settings.stackSize})`,
-      icon: ListChecks,
-      accent: 'text-amber-400',
-    },
-    {
-      label: 'Removed Blocks',
-      value: removedCountTotal.toLocaleString(),
-      sub: 'Converted to air',
-      icon: Eraser,
-      accent: 'text-rose-400',
-    },
-    {
-      label: 'Replaced Blocks',
-      value: replacedCountTotal.toLocaleString(),
-      sub: `${history.length} edit action${history.length === 1 ? '' : 's'}`,
-      icon: ArrowLeftRight,
-      accent: 'text-purple-400',
-    },
+  const workflowSteps = [
+    { label: 'Schematic', id: 'info', done: true },
+    { label: 'Preview 3D', id: 'preview', done: true },
+    { label: 'Replace / Remove', id: 'replacer', done: history.length > 0 },
+    { label: 'Check Materials', id: 'materials', done: openSections.materials },
+    { label: 'Download', id: 'export', done: Boolean(lastExport) },
   ];
 
   return (
-    <div className="space-y-6">
-      {/* Header & File Metadata Banner */}
-      <div className="flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-slate-800/80 bg-[#0d121b] p-5">
-        <div className="min-w-0 space-y-1">
-          <div className="flex flex-wrap items-center gap-2">
-            <FileCode2 className="h-5 w-5 text-emerald-400" />
-            <h2 className="truncate text-lg font-bold text-white">{schematic.fileName}</h2>
-            <span className="rounded-md border border-emerald-500/30 bg-emerald-500/10 px-2 py-0.5 font-mono text-[11px] font-semibold text-emerald-300">
-              {metadata.formatLabel}
-            </span>
-            <span className="rounded-md bg-slate-800 px-2 py-0.5 font-mono text-[11px] text-slate-300">
-              {formatFileSize(schematic.fileSize)}
-            </span>
-            <span className="rounded-md bg-slate-800 px-2 py-0.5 font-mono text-[11px] text-slate-400">
-              {metadata.compression}
-            </span>
-          </div>
-          <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-slate-400">
-            <span>
-              Dimensions:{' '}
-              <b className="font-mono text-slate-200">
-                {metadata.width}W × {metadata.height}H × {metadata.length}L
-              </b>
-            </span>
-            {metadata.dataVersion !== undefined && (
-              <span>
-                DataVersion: <b className="font-mono text-slate-200">{metadata.dataVersion}</b>
+    <div className="mx-auto max-w-6xl space-y-4">
+      {/* Compact Sticky Workspace Summary & Workflow Bar */}
+      <div className="rounded-2xl border border-slate-800/80 bg-[#0d121b] p-4">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="min-w-0">
+            <div className="flex flex-wrap items-center gap-2">
+              <FileCode2 className="h-4 w-4 text-emerald-400" />
+              <h2 className="truncate text-base font-bold text-white">
+                {schematic.fileName}
+              </h2>
+              <span className="rounded-md border border-emerald-500/30 bg-emerald-500/10 px-2 py-0.5 font-mono text-[10px] font-semibold text-emerald-300">
+                {metadata.formatLabel}
               </span>
-            )}
-            <span>
-              Entities: <b className="font-mono text-slate-200">{metadata.entityCount}</b>
-            </span>
-            <span>
-              Block Entities:{' '}
-              <b className="font-mono text-slate-200">{metadata.blockEntityCount}</b>
-            </span>
-            {metadata.author && (
-              <span>
-                Author: <b className="text-slate-200">{metadata.author}</b>
+              <span className="rounded-md bg-slate-800 px-2 py-0.5 font-mono text-[10px] text-slate-300">
+                {metadata.width}×{metadata.height}×{metadata.length}
               </span>
-            )}
-          </div>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-2">
-          <button
-            onClick={downloadOriginal}
-            className="inline-flex items-center gap-1.5 rounded-xl border border-slate-700 bg-slate-800/70 px-3.5 py-2 text-xs font-semibold text-slate-200 transition hover:bg-slate-800"
-          >
-            <RotateCcw className="h-3.5 w-3.5" />
-            Original Copy
-          </button>
-          <button
-            onClick={exportModified}
-            className="inline-flex items-center gap-1.5 rounded-xl bg-gradient-to-r from-emerald-600 to-cyan-600 px-4 py-2 text-xs font-semibold text-white shadow-lg shadow-emerald-950/40 transition hover:from-emerald-500 hover:to-cyan-500"
-          >
-            <Download className="h-3.5 w-3.5" />
-            Export Modified
-          </button>
-        </div>
-      </div>
-
-      {/* Format Notes */}
-      {metadata.notes.length > 0 && (
-        <div className="space-y-1 rounded-xl border border-amber-500/30 bg-amber-500/10 p-3.5 text-xs text-amber-200">
-          {metadata.notes.map((n, i) => (
-            <p key={i}>• {n}</p>
-          ))}
-        </div>
-      )}
-
-      {/* Statistics KPI Grid */}
-      <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6">
-        {statCards.map((c) => (
-          <div
-            key={c.label}
-            className="rounded-xl border border-slate-800/80 bg-[#0d121b] p-4 transition hover:border-slate-700"
-          >
-            <div className="mb-2 flex items-center justify-between">
-              <span className="text-[11px] font-medium text-slate-400">{c.label}</span>
-              <c.icon className={`h-4 w-4 ${c.accent}`} />
             </div>
-            <p className="font-mono text-2xl font-bold tracking-tight text-white">{c.value}</p>
-            <p className="mt-0.5 text-[11px] text-slate-500">{c.sub}</p>
+            <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[11px] text-slate-400">
+              <span>
+                <b className="font-mono text-emerald-300">
+                  {stats.nonAirBlocks.toLocaleString()}
+                </b>{' '}
+                blocks
+              </span>
+              <span>
+                <b className="font-mono text-cyan-300">{stats.uniqueNonAirTypes}</b> types
+              </span>
+              <span>
+                <b className="font-mono text-amber-300">
+                  {stats.totalStacks.toLocaleString()}
+                </b>{' '}
+                stacks
+              </span>
+              {removedCountTotal > 0 && (
+                <span className="text-rose-400">
+                  −{removedCountTotal.toLocaleString()} removed
+                </span>
+              )}
+              {replacedCountTotal > 0 && (
+                <span className="text-cyan-400">
+                  ↻{replacedCountTotal.toLocaleString()} replaced
+                </span>
+              )}
+            </div>
           </div>
-        ))}
-      </div>
 
-      {/* Main Split: 3D Preview + Top Materials */}
-      <div className="grid gap-5 xl:grid-cols-3">
-        <div className="xl:col-span-2">
-          <SchematicViewer3D compact heightClass="h-[460px]" />
-          <div className="mt-3 flex flex-wrap gap-2">
+          <div className="flex flex-wrap items-center gap-1.5">
             <button
-              onClick={() => setActiveSection('editor')}
-              className="inline-flex items-center gap-1.5 rounded-xl border border-slate-700 bg-[#0d121b] px-3.5 py-2 text-xs font-medium text-slate-200 transition hover:border-emerald-500/50 hover:text-emerald-300"
+              type="button"
+              onClick={undo}
+              disabled={history.length === 0}
+              className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-xs font-medium text-slate-200 hover:bg-slate-800 disabled:opacity-35"
             >
-              <Box className="h-3.5 w-3.5" />
-              Open Full 3D Editor
+              <Undo2 className="h-3.5 w-3.5" /> Undo ({history.length})
             </button>
             <button
-              onClick={() => setActiveSection('remover')}
-              className="inline-flex items-center gap-1.5 rounded-xl border border-slate-700 bg-[#0d121b] px-3.5 py-2 text-xs font-medium text-slate-200 transition hover:border-rose-500/50 hover:text-rose-300"
+              type="button"
+              onClick={redo}
+              disabled={redoStack.length === 0}
+              className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-xs font-medium text-slate-200 hover:bg-slate-800 disabled:opacity-35"
             >
-              <Trash2 className="h-3.5 w-3.5" />
-              Remove Blocks
+              <Redo2 className="h-3.5 w-3.5" /> Redo
             </button>
             <button
-              onClick={() => setActiveSection('replacer')}
-              className="inline-flex items-center gap-1.5 rounded-xl border border-slate-700 bg-[#0d121b] px-3.5 py-2 text-xs font-medium text-slate-200 transition hover:border-cyan-500/50 hover:text-cyan-300"
+              type="button"
+              onClick={exportModified}
+              className="inline-flex items-center gap-1.5 rounded-xl bg-gradient-to-r from-emerald-600 to-cyan-600 px-3.5 py-1.5 text-xs font-bold text-white shadow-lg shadow-emerald-950/40 hover:from-emerald-500 hover:to-cyan-500"
             >
-              <ArrowLeftRight className="h-3.5 w-3.5" />
-              Replace Blocks
-            </button>
-            <button
-              onClick={() => setActiveSection('analyzer')}
-              className="inline-flex items-center gap-1.5 rounded-xl border border-slate-700 bg-[#0d121b] px-3.5 py-2 text-xs font-medium text-slate-200 transition hover:border-amber-500/50 hover:text-amber-300"
-            >
-              <ListChecks className="h-3.5 w-3.5" />
-              Full Material List
+              <Download className="h-3.5 w-3.5" /> Download Modified
             </button>
           </div>
         </div>
 
-        <div className="flex flex-col gap-4">
-          <div className="rounded-2xl border border-slate-800/80 bg-[#0d121b] p-4">
-            <div className="mb-3 flex items-center justify-between">
-              <h3 className="text-sm font-semibold text-white">Top Materials</h3>
-              <button
-                onClick={() => setActiveSection('analyzer')}
-                className="text-xs font-medium text-emerald-400 hover:text-emerald-300"
-              >
-                View All →
-              </button>
-            </div>
-            <div className="space-y-2.5">
-              {topMaterials.map((m) => (
+        {/* Guided Workflow Strip + Expand/Collapse Controls */}
+        <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-slate-800/80 pt-3">
+          <div className="flex flex-wrap items-center gap-1">
+            {workflowSteps.map((step, i) => (
+              <div key={step.id} className="flex items-center gap-1">
                 <button
-                  key={m.blockId}
-                  onClick={() => toggleHighlightBlock(m.blockId)}
-                  className="group w-full rounded-lg border border-transparent bg-slate-900/50 p-2 text-left transition hover:border-cyan-500/40 hover:bg-slate-900"
-                  title="Click to highlight in 3D preview"
+                  type="button"
+                  onClick={() => openOnlyOrFocus(step.id)}
+                  className={`inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-medium transition ${
+                    openSections[step.id]
+                      ? 'bg-emerald-500/20 text-emerald-300 ring-1 ring-emerald-500/40'
+                      : step.done
+                        ? 'bg-slate-800/80 text-slate-200 hover:bg-slate-800'
+                        : 'text-slate-400 hover:bg-slate-800/60 hover:text-slate-200'
+                  }`}
                 >
-                  <div className="mb-1 flex items-center justify-between gap-2 text-xs">
-                    <div className="flex min-w-0 items-center gap-2">
-                      <span
-                        className="h-3.5 w-3.5 shrink-0 rounded border border-white/20"
-                        style={{ backgroundColor: m.color }}
-                      />
-                      <span className="truncate font-medium text-slate-200 group-hover:text-cyan-300">
-                        {m.name}
-                      </span>
-                    </div>
-                    <span className="shrink-0 font-mono text-slate-300">
-                      {m.quantity.toLocaleString()}
-                    </span>
-                  </div>
-                  <div className="flex items-center gap-2">
-                    <div className="h-1.5 flex-1 overflow-hidden rounded-full bg-slate-800">
-                      <div
-                        className="h-full rounded-full bg-gradient-to-r from-emerald-500 to-cyan-400"
-                        style={{ width: `${Math.min(100, Math.max(2, m.percentage))}%` }}
-                      />
-                    </div>
-                    <span className="w-11 text-right font-mono text-[10px] text-slate-500">
-                      {m.percentage.toFixed(1)}%
-                    </span>
-                  </div>
+                  {step.done && <CheckCircle2 className="h-3 w-3 text-emerald-400" />}
+                  {step.label}
                 </button>
+                {i < workflowSteps.length - 1 && (
+                  <span className="text-[10px] text-slate-600">→</span>
+                )}
+              </div>
+            ))}
+          </div>
+
+          <div className="flex items-center gap-2 text-[11px]">
+            <span className="text-slate-500">
+              {openCount}/{ALL_SECTION_IDS.length} open
+            </span>
+            <button
+              type="button"
+              onClick={expandAll}
+              className="rounded-md border border-slate-800 px-2 py-0.5 text-slate-300 hover:bg-slate-800 hover:text-white"
+            >
+              Expand All
+            </button>
+            <button
+              type="button"
+              onClick={collapseAll}
+              className="rounded-md border border-slate-800 px-2 py-0.5 text-slate-300 hover:bg-slate-800 hover:text-white"
+            >
+              Collapse All
+            </button>
+          </div>
+        </div>
+      </div>
+
+      {/* 1. Schematic Information */}
+      <AccordionSection
+        id="info"
+        title="1. Schematic Information"
+        icon={Info}
+        iconColor="text-sky-400"
+        isOpen={openSections.info}
+        onToggle={toggleSection}
+        summary={`${schematic.fileName} · ${formatFileSize(schematic.fileSize)} · ${metadata.width}×${metadata.height}×${metadata.length} · ${stats.nonAirBlocks.toLocaleString()} non-air blocks`}
+        badge={
+          <span className="rounded bg-slate-800 px-1.5 py-0.5 font-mono text-[10px] text-sky-300">
+            {metadata.formatLabel}
+          </span>
+        }
+      >
+        <div className="space-y-4">
+          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+            <div className="rounded-xl border border-slate-800 bg-slate-950/60 p-3">
+              <p className="text-[11px] text-slate-400">Dimensions (W × H × L)</p>
+              <p className="mt-0.5 font-mono text-base font-bold text-white">
+                {metadata.width} × {metadata.height} × {metadata.length}
+              </p>
+              <p className="text-[10px] text-slate-500">
+                Volume: {stats.totalBlocks.toLocaleString()} voxels
+              </p>
+            </div>
+            <div className="rounded-xl border border-slate-800 bg-slate-950/60 p-3">
+              <p className="text-[11px] text-slate-400">Active / Air Blocks</p>
+              <p className="mt-0.5 font-mono text-base font-bold text-emerald-300">
+                {stats.nonAirBlocks.toLocaleString()}
+              </p>
+              <p className="text-[10px] text-slate-500">
+                Air: {stats.airBlocks.toLocaleString()}
+              </p>
+            </div>
+            <div className="rounded-xl border border-slate-800 bg-slate-950/60 p-3">
+              <p className="text-[11px] text-slate-400">Unique Types &amp; Stacks</p>
+              <p className="mt-0.5 font-mono text-base font-bold text-cyan-300">
+                {stats.uniqueNonAirTypes} types
+              </p>
+              <p className="text-[10px] text-slate-500">
+                {stats.totalStacks.toLocaleString()} stacks + {stats.totalRemaining} rem (÷
+                {settings.stackSize})
+              </p>
+            </div>
+            <div className="rounded-xl border border-slate-800 bg-slate-950/60 p-3">
+              <p className="text-[11px] text-slate-400">Metadata &amp; Compression</p>
+              <p className="mt-0.5 font-mono text-base font-bold text-amber-300">
+                {metadata.compression.toUpperCase()}
+                {metadata.dataVersion ? ` · DV ${metadata.dataVersion}` : ''}
+              </p>
+              <p className="text-[10px] text-slate-500">
+                Entities: {metadata.entityCount} · Block Entities: {metadata.blockEntityCount}
+              </p>
+            </div>
+          </div>
+
+          {metadata.notes.length > 0 && (
+            <div className="rounded-xl border border-amber-500/30 bg-amber-500/10 p-3 text-xs text-amber-200">
+              {metadata.notes.map((n, i) => (
+                <p key={i}>• {n}</p>
               ))}
             </div>
+          )}
+
+          <UploadZone compact />
+        </div>
+      </AccordionSection>
+
+      {/* 2. 3D Preview */}
+      <AccordionSection
+        id="preview"
+        title="2. 3D Preview"
+        icon={Box}
+        iconColor="text-emerald-400"
+        isOpen={openSections.preview}
+        onToggle={toggleSection}
+        summary={`Interactive Three.js viewer · ${stats.nonAirBlocks.toLocaleString()} active blocks · Click any block to inspect coordinates`}
+        badge={
+          <span className="rounded bg-emerald-500/15 px-1.5 py-0.5 font-mono text-[10px] text-emerald-300">
+            LIVE 3D
+          </span>
+        }
+      >
+        <SchematicViewer3D heightClass="h-[460px]" />
+      </AccordionSection>
+
+      {/* 3. Block Remover */}
+      <AccordionSection
+        id="remover"
+        title="3. Block Remover"
+        icon={Trash2}
+        iconColor="text-rose-400"
+        accentBorder="border-rose-500/35"
+        isOpen={openSections.remover}
+        onToggle={toggleSection}
+        summary={`${stats.uniqueNonAirTypes} removable block types · ${removedCountTotal.toLocaleString()} blocks removed this session`}
+        badge={
+          removedCountTotal > 0 ? (
+            <span className="rounded bg-rose-500/20 px-1.5 py-0.5 font-mono text-[10px] text-rose-300">
+              −{removedCountTotal.toLocaleString()}
+            </span>
+          ) : undefined
+        }
+      >
+        <BlockRemoverPanel maxHeightClass="max-h-[340px]" />
+      </AccordionSection>
+
+      {/* 4. Block Replacer (One-Click Bulk Replacement) */}
+      <AccordionSection
+        id="replacer"
+        title="4. Block Replacer (One-Click Bulk Replace)"
+        icon={ArrowLeftRight}
+        iconColor="text-cyan-400"
+        accentBorder="border-cyan-500/40"
+        isOpen={openSections.replacer}
+        onToggle={toggleSection}
+        summary={`Select source → target → Replace All · ${replacedCountTotal.toLocaleString()} blocks replaced this session`}
+        badge={
+          replacedCountTotal > 0 ? (
+            <span className="rounded bg-cyan-500/20 px-1.5 py-0.5 font-mono text-[10px] text-cyan-300">
+              ↻{replacedCountTotal.toLocaleString()}
+            </span>
+          ) : (
+            <span className="rounded bg-cyan-500/15 px-1.5 py-0.5 font-mono text-[10px] text-cyan-300">
+              QUICK
+            </span>
+          )
+        }
+      >
+        <QuickBulkReplacerPanel />
+      </AccordionSection>
+
+      {/* 5. Multiple Replacement Rules */}
+      <AccordionSection
+        id="multi-rules"
+        title="5. Multiple Replacement Rules"
+        icon={Layers}
+        iconColor="text-purple-400"
+        accentBorder="border-purple-500/35"
+        isOpen={openSections['multi-rules']}
+        onToggle={toggleSection}
+        summary="Queue multiple Find → Replace rules · Conflict & cascade protection · Atomic single-step Undo"
+        badge={
+          <span className="rounded bg-purple-500/15 px-1.5 py-0.5 font-mono text-[10px] text-purple-300">
+            SNAPSHOT
+          </span>
+        }
+      >
+        <MultiRuleReplacerPanel />
+      </AccordionSection>
+
+      {/* 6. Material Analyzer */}
+      <AccordionSection
+        id="materials"
+        title="6. Material Analyzer"
+        icon={ListChecks}
+        iconColor="text-amber-400"
+        accentBorder="border-amber-500/35"
+        isOpen={openSections.materials}
+        onToggle={toggleSection}
+        summary={`${stats.uniqueNonAirTypes} unique types · ${stats.nonAirBlocks.toLocaleString()} items · ${stats.totalStacks.toLocaleString()} stacks + ${stats.totalRemaining} rem`}
+      >
+        <MaterialTablePanel showExportBar />
+      </AccordionSection>
+
+      {/* 7. Sorting & Filtering */}
+      <AccordionSection
+        id="filters"
+        title="7. Sorting & Filtering"
+        icon={Filter}
+        iconColor="text-sky-400"
+        accentBorder="border-sky-500/35"
+        isOpen={openSections.filters}
+        onToggle={toggleSection}
+        summary={`Sort: ${activeSortLabel}${
+          materialFilters.selectedCategories.length > 0
+            ? ` · ${materialFilters.selectedCategories.length} categories`
+            : ''
+        }${materialFilters.groupByCategory ? ' · Grouped' : ''}${
+          materialFilters.showAir ? ' · Incl. Air' : ''
+        }`}
+      >
+        <div className="space-y-3">
+          <MaterialFilterControlsPanel />
+          {!openSections.materials && (
+            <button
+              type="button"
+              onClick={() => openOnlyOrFocus('materials')}
+              className="text-xs font-medium text-emerald-400 hover:underline"
+            >
+              Open Material Analyzer to view filtered results ↑
+            </button>
+          )}
+        </div>
+      </AccordionSection>
+
+      {/* 8. Export & Download */}
+      <AccordionSection
+        id="export"
+        title="8. Export & Download"
+        icon={Download}
+        iconColor="text-emerald-400"
+        isOpen={openSections.export}
+        onToggle={toggleSection}
+        summary={
+          history.length > 0
+            ? `${history.length} unsaved/session edit(s) ready · Export verified .${metadata.format} or material lists`
+            : `Original .${metadata.format} ready · Verified round-trip export & TXT/CSV/JSON reports`
+        }
+        badge={
+          history.length > 0 ? (
+            <span className="rounded bg-amber-500/20 px-1.5 py-0.5 font-mono text-[10px] text-amber-300">
+              {history.length} edits
+            </span>
+          ) : (
+            <span className="rounded bg-emerald-500/15 px-1.5 py-0.5 font-mono text-[10px] text-emerald-300">
+              VALIDATED
+            </span>
+          )
+        }
+      >
+        <div className="space-y-4">
+          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+            <button
+              type="button"
+              onClick={exportModified}
+              className="flex flex-col items-start rounded-xl border border-emerald-500/40 bg-gradient-to-br from-emerald-600/25 to-cyan-600/15 p-4 text-left transition hover:border-emerald-400 hover:from-emerald-600/35"
+            >
+              <Download className="mb-2 h-5 w-5 text-emerald-300" />
+              <p className="text-sm font-bold text-white">Download Modified Schematic</p>
+              <p className="mt-1 text-xs text-slate-300">
+                Validated <span className="font-mono">.{metadata.format}</span> preserving
+                dimensions, coords &amp; unaffected metadata.
+              </p>
+            </button>
+
+            <button
+              type="button"
+              onClick={downloadOriginal}
+              className="flex flex-col items-start rounded-xl border border-slate-700 bg-slate-900/70 p-4 text-left transition hover:border-slate-500 hover:bg-slate-800/80"
+            >
+              <RotateCcw className="mb-2 h-5 w-5 text-slate-300" />
+              <p className="text-sm font-bold text-white">Download Original Copy</p>
+              <p className="mt-1 text-xs text-slate-400">
+                Exact untouched uploaded file ({formatFileSize(schematic.fileSize)}).
+              </p>
+            </button>
+
+            <button
+              type="button"
+              disabled={history.length === 0}
+              onClick={() => {
+                if (settings.confirmDestructive) setConfirmReset(true);
+                else resetToOriginal();
+              }}
+              className="flex flex-col items-start rounded-xl border border-rose-500/30 bg-rose-500/10 p-4 text-left transition hover:border-rose-500/50 hover:bg-rose-500/15 disabled:cursor-not-allowed disabled:opacity-40"
+            >
+              <History className="mb-2 h-5 w-5 text-rose-400" />
+              <p className="text-sm font-bold text-white">Reset to Original</p>
+              <p className="mt-1 text-xs text-slate-400">
+                Revert all {history.length} edit(s) back to the original snapshot.
+              </p>
+            </button>
           </div>
 
-          <div className="rounded-2xl border border-slate-800/80 bg-[#0d121b] p-4">
-            <div className="mb-2.5 flex items-center gap-2">
-              <History className="h-4 w-4 text-cyan-400" />
-              <h3 className="text-sm font-semibold text-white">Session Edits</h3>
-            </div>
-            {history.length === 0 ? (
-              <p className="text-xs text-slate-500">
-                No edits yet. Your original schematic is safely preserved.
+          <div className="flex flex-wrap items-center gap-2 rounded-xl border border-slate-800 bg-slate-950/60 p-3">
+            <span className="mr-2 text-xs font-semibold text-slate-400">
+              Export Material List:
+            </span>
+            <button
+              type="button"
+              onClick={() =>
+                downloadTextFile(
+                  formatTxtReport(
+                    stats.materials.filter((m) => !m.isAir),
+                    schematic.fileName,
+                    settings.stackSize,
+                    true
+                  ),
+                  `${baseName}_materials_categorized.txt`,
+                  'text/plain;charset=utf-8',
+                  'txt'
+                )
+              }
+              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs font-medium text-slate-200 hover:bg-slate-800"
+            >
+              <FileText className="h-3.5 w-3.5 text-emerald-400" /> Categorized TXT
+            </button>
+            <button
+              type="button"
+              onClick={() =>
+                downloadTextFile(
+                  formatCsvReport(
+                    stats.materials.filter((m) => !m.isAir),
+                    settings.stackSize
+                  ),
+                  `${baseName}_materials.csv`,
+                  'text/csv;charset=utf-8',
+                  'csv'
+                )
+              }
+              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs font-medium text-slate-200 hover:bg-slate-800"
+            >
+              <FileSpreadsheet className="h-3.5 w-3.5 text-cyan-400" /> CSV
+            </button>
+            <button
+              type="button"
+              onClick={() =>
+                downloadTextFile(
+                  formatJsonReport(
+                    stats.materials.filter((m) => !m.isAir),
+                    schematic.fileName,
+                    settings.stackSize
+                  ),
+                  `${baseName}_materials.json`,
+                  'application/json;charset=utf-8',
+                  'json'
+                )
+              }
+              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs font-medium text-slate-200 hover:bg-slate-800"
+            >
+              <FileJson className="h-3.5 w-3.5 text-amber-400" /> JSON
+            </button>
+          </div>
+
+          {history.length > 0 && (
+            <div className="rounded-xl border border-slate-800 bg-slate-950/60 p-3">
+              <p className="mb-2 text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+                Session Edit Log ({history.length})
               </p>
-            ) : (
-              <ul className="max-h-36 space-y-1.5 overflow-y-auto pr-1 text-xs">
+              <ul className="max-h-32 space-y-1 overflow-y-auto text-xs">
                 {[...history].reverse().map((act) => (
                   <li
                     key={act.id}
-                    className="flex items-center justify-between gap-2 rounded-lg bg-slate-900/60 px-2.5 py-1.5"
+                    className="flex items-center justify-between rounded-lg bg-slate-900/60 px-2.5 py-1.5"
                   >
                     <span className="truncate text-slate-200">{act.label}</span>
                     <span
@@ -342,18 +656,27 @@ export function DashboardView() {
                         act.type === 'remove' ? 'text-rose-400' : 'text-cyan-400'
                       }`}
                     >
-                      {act.affectedCount.toLocaleString()}
+                      {act.affectedCount.toLocaleString()} blocks
                     </span>
                   </li>
                 ))}
               </ul>
-            )}
-          </div>
+            </div>
+          )}
         </div>
-      </div>
+      </AccordionSection>
 
-      {/* Replace File Dropzone */}
-      <UploadZone compact />
+      <ConfirmModal
+        open={confirmReset}
+        title="Reset Schematic to Original?"
+        description="This reverts every removal and replacement performed in this session. Your original uploaded schematic data remains completely intact."
+        confirmLabel="Reset to Original"
+        onConfirm={() => {
+          resetToOriginal();
+          setConfirmReset(false);
+        }}
+        onCancel={() => setConfirmReset(false)}
+      />
     </div>
   );
 }
